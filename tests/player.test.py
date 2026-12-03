@@ -61,9 +61,14 @@ class SandboxPlayback(unittest.TestCase):
             time.sleep(0.02)
 
     def run_player(self, *args, timeout=20):
+        env = self.env
+        if args and args[0] == "play":
+            env = dict(self.env)
+            env["RADIO_STATION_ID"], env["RADIO_STATION_NAME"], env["RADIO_STATION_URL"] = args[1:]
+            args = ("play",)
         completed = subprocess.run(
             [str(PLAYER), *args],
-            env=self.env,
+            env=env,
             check=False,
             capture_output=True,
             text=True,
@@ -95,6 +100,18 @@ class SandboxPlayback(unittest.TestCase):
         code, status = self.run_player("volume", "140")
         self.assertEqual(code, 3)
         self.assertEqual(status["volume"], 40)
+
+    def test_warm_starts_one_idle_session(self):
+        code, status = self.run_player("warm")
+        self.assertEqual(code, 0)
+        self.assertTrue(status["running"])
+        self.assertTrue(status["idle"])
+        self.assertFalse(status["error"])
+        pid_file = self.runtime / "impero365.radio-italia" / "player.pid"
+        first = pid_file.read_text()
+        code, status = self.run_player("warm")
+        self.assertEqual(code, 0)
+        self.assertEqual(pid_file.read_text(), first)
 
     def test_literal_loopback_never_starts_the_player(self):
         code, status = self.run_player("play", STATION, "Loop", "http://127.0.0.1:9/stream")

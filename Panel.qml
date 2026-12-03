@@ -42,13 +42,13 @@ Panel {
   readonly property string pauseGlyph: String.fromCodePoint(0xF03E4)
   readonly property string cacheDir: {
     var home = String(Quickshell.env("HOME") || "")
-    if (!home || /[\u0000-\u001F]/.test(home)) return ""
+    if (home.charAt(0) !== "/" || home.indexOf("..") !== -1 || /[\u0000-\u001F]/.test(home)) return ""
     return home + "/.cache/impero365.radio-italia"
   }
   readonly property string cachePath: cacheDir !== "" ? cacheDir + "/stations.json" : ""
   readonly property string stateDir: {
     var home = String(Quickshell.env("HOME") || "")
-    if (!home || /[\u0000-\u001F]/.test(home)) return ""
+    if (home.charAt(0) !== "/" || home.indexOf("..") !== -1 || /[\u0000-\u001F]/.test(home)) return ""
     var state = String(Quickshell.env("XDG_STATE_HOME") || "")
     var base = home + "/.local/state"
     if (state.charAt(0) === "/" && state.indexOf("..") === -1 && !/[\u0000-\u001F\s]/.test(state))
@@ -131,6 +131,10 @@ Panel {
   // Each list has one row height, measured from its own longest name and
   // region at that list's width. Text wraps onto full lines and is not cut off.
   readonly property real entryActionSize: Math.round(Math.max(Style.space(22), Style.font.icon + Style.spacing.sm * 2)) | 1
+  // The lists live inside the panel content, which root cannot see by id.
+  // Each list writes its width here for the row-height probes.
+  property real favoriteListWidth: 0
+  property real stationListWidth: 0
   function entryTextWidth(listWidth) {
     var chrome = Style.space(8) + Style.space(28) + Style.space(8) + entryActionSize + Style.space(4)
     var width = listWidth > 0 ? listWidth - chrome : Style.space(320) - chrome
@@ -154,13 +158,15 @@ Panel {
   property bool fetchBusy: false
   property bool loadFailed: false
   property int hostIndex: 0
-  property bool fetchHandled: false
   property string pendingCache: ""
 
   property string playingId: ""
   property string playingName: ""
   // Station from the latest click. An older start's status is ignored.
   property string requestedId: ""
+  // "favorites" or "stations": the list the station was started from. The
+  // loader shows on that list's row only.
+  property string playSource: ""
   property int playerSeq: -1
   // Kept after stop, so the start key can play this station again.
   property var lastStation: null
@@ -240,7 +246,7 @@ Panel {
     }
     fetchBusy = true
     loadFailed = false
-    fetchHandled = false
+    fetchProc.output = ""
     fetchProc.command = command
     fetchProc.running = true
   }
@@ -399,15 +405,17 @@ Panel {
 
   function activateCursor() {
     if (selectedIndex < 0 || selectedIndex >= filtered.length) return
-    toggleStation(filtered[selectedIndex])
+    toggleStation(filtered[selectedIndex], "stations")
   }
 
   function applyPlayerStatus(raw, failed, fromCommand) {
     var status = Model.parsePlayerStatus(raw)
+    // A finished command answers the latest click, whatever it printed. A
+    // crashed command must not leave later status updates ignored.
+    if (fromCommand) root.requestedId = ""
     if (status && status.seq !== null && root.playerSeq > status.seq) return
     if (status && !fromCommand && root.requestedId && status.id !== root.requestedId) return
     if (status && status.seq !== null) root.playerSeq = status.seq
-    if (status && fromCommand) root.requestedId = ""
     if (status && status.volume !== null && !volumeDragging) {
       if (volumeTarget < 0 || status.volume === volumeTarget) {
         volumeTarget = -1
@@ -445,7 +453,9 @@ Panel {
     playerReason = playbackError ? (status.reason || "playback") : ""
   }
 
-  function runPlayer(args) {
+  // env holds the station for play. Arguments are visible to every local
+  // user, so the stream URL does not go there.
+  function runPlayer(args, env) {
     if (!playerPath || !args || args.length === 0) {
       playbackError = true
       playerReason = "no-player"
@@ -454,11 +464,16 @@ Panel {
       return
     }
     if (playerAction.running) {
-      playerAction.queued = args
+      // A second click on a station that has not started yet would toggle
+      // the old one. The queued play stays, so the newer station starts.
+      var queued = playerAction.queued
+      if (args[1] === "toggle" && queued && queued.args[1] === "play") return
+      playerAction.queued = { args: args, env: env || ({}) }
       return
     }
     playerAction.output = ""
     playerAction.errorOutput = ""
+    playerAction.environment = env || ({})
     playerAction.command = args
     playerAction.running = true
   }
@@ -484,6 +499,14 @@ Panel {
     volumeProc.running = true
   }
 
+  // An idle session makes the first click a loadfile, not a sandbox start.
+  // A session that is already up is kept, so this is cheap on later opens.
+  function warmPlayer() {
+    if (!playerPath || playerActive || warmProc.running) return
+    warmProc.command = [playerPath, "warm"]
+    warmProc.running = true
+  }
+
   function refreshStatus() {
     if (!playerPath || playerAction.running || statusProc.running) return
     statusProc.output = ""
@@ -501,7 +524,7 @@ Panel {
     if (id) lastStation = { id: id, name: name || "", stream: "" }
   }
 
-  function playStation(station) {
+  function playStation(station, source) {
     if (!station) return false
     var resolved = Model.findStation(stations, favorites, station.id) || station
     if (!Model.streamUrl(resolved.stream)) {
@@ -518,7 +541,12 @@ Panel {
     playingName = resolved.name
     requestedId = resolved.id
     lastStation = resolved
-    runPlayer([playerPath, "play", resolved.id, resolved.name, resolved.stream])
+    playSource = source === "favorites" || (isFavorite(resolved.id) && source !== "stations") ? "favorites" : "stations"
+    runPlayer([playerPath, "play"], {
+      RADIO_STATION_ID: resolved.id,
+      RADIO_STATION_NAME: resolved.name,
+      RADIO_STATION_URL: resolved.stream
+    })
     return true
   }
 
@@ -550,22 +578,22 @@ Panel {
     var rows = shownFavorites || []
     if (!rows.length) return "no-favorites"
     var current = playingId || (lastStation && lastStation.id) || ""
-    return playStation(Model.nextInCircle(rows, current)) ? "ok" : "no-station"
+    return playStation(Model.nextInCircle(rows, current), "favorites") ? "ok" : "no-station"
   }
 
-  function toggleStation(station) {
+  function toggleStation(station, source) {
     if (!station) return
     if (station.id === playingId && playerActive) {
       togglePause()
       return
     }
-    playStation(station)
+    playStation(station, source)
   }
 
   function togglePause() {
     if (!playerActive) {
       if (selectedIndex >= 0 && selectedIndex < filtered.length)
-        toggleStation(filtered[selectedIndex])
+        toggleStation(filtered[selectedIndex], "stations")
       return
     }
     runPlayer([playerPath, "toggle"])
@@ -589,6 +617,7 @@ Panel {
     panel.ensureContent()
     refreshIfStale()
     refreshStatus()
+    warmPlayer()
     Qt.callLater(focusFilter)
     queueIcons()
   }
@@ -636,7 +665,7 @@ Panel {
 
   Process {
     id: stateMkdir
-    command: ["mkdir", "-p", root.stateDir]
+    command: ["mkdir", "-p", "--", root.stateDir]
     onExited: function(code) {
       if (code !== 0 || root.pendingFavorites === "" || root.favoritesPath === "") return
       favoritesFile.setText(root.pendingFavorites)
@@ -647,7 +676,7 @@ Panel {
 
   Process {
     id: mkdirProc
-    command: ["mkdir", "-p", root.cacheDir]
+    command: ["mkdir", "-p", "--", root.cacheDir]
     onExited: function(code) {
       if (code !== 0 || root.pendingCache === "" || root.cachePath === "") return
       cacheFile.setText(root.pendingCache)
@@ -658,19 +687,18 @@ Panel {
 
   Process {
     id: fetchProc
+    property string output: ""
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: {
-        if (root.fetchHandled) return
-        root.fetchHandled = true
-        root.acceptFetch(text)
-      }
+      onStreamFinished: fetchProc.output = text
     }
+    // The next host starts only from here. Starting it while this curl is
+    // still running would be ignored. The collector writes after this signal.
     onExited: function() {
       Qt.callLater(function() {
-        if (root.fetchHandled) return
-        root.fetchHandled = true
-        root.acceptFetch("")
+        var raw = fetchProc.output
+        fetchProc.output = ""
+        root.acceptFetch(raw)
       })
     }
   }
@@ -745,7 +773,7 @@ Panel {
       // A queued station is the newer click, so this command's status is skipped.
       Qt.callLater(function() {
         if (queued) {
-          root.runPlayer(queued)
+          root.runPlayer(queued.args, queued.env)
           return
         }
         root.applyPlayerStatus(playerAction.output, failed, true)
@@ -770,6 +798,11 @@ Panel {
           root.applyPlayerStatus(statusProc.output, failed)
       })
     }
+  }
+
+  // Its output is not applied. The status poll reports the session.
+  Process {
+    id: warmProc
   }
 
   Process {
@@ -895,7 +928,7 @@ Panel {
   Column {
     id: favoriteProbe
     visible: false
-    width: root.entryTextWidth(favoriteList.width)
+    width: root.entryTextWidth(root.favoriteListWidth)
     spacing: Style.space(1)
 
     Text {
@@ -921,7 +954,7 @@ Panel {
   Column {
     id: stationProbe
     visible: false
-    width: root.entryTextWidth(stationList.width)
+    width: root.entryTextWidth(root.stationListWidth)
     spacing: Style.space(1)
 
     Text {
@@ -1315,6 +1348,7 @@ Panel {
           spacing: Style.space(2)
           model: root.shownFavorites
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+          Binding { target: root; property: "favoriteListWidth"; value: favoriteList.width }
 
           delegate: CursorSurface {
             id: savedRow
@@ -1333,7 +1367,7 @@ Panel {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.toggleStation(savedRow.modelData)
+              onClicked: root.toggleStation(savedRow.modelData, "favorites")
             }
 
             Item {
@@ -1445,7 +1479,7 @@ Panel {
                 anchors.rightMargin: Style.space(4)
                 anchors.verticalCenter: parent.verticalCenter
                 z: 2
-                shown: root.connecting && savedRow.modelData.id === root.playingId
+                shown: root.connecting && root.playSource === "favorites" && savedRow.modelData.id === root.playingId
               }
 
               PanelActionButton {
@@ -1508,6 +1542,7 @@ Panel {
           model: root.filtered
           currentIndex: root.selectedIndex
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+          Binding { target: root; property: "stationListWidth"; value: stationList.width }
 
           // A notch or a trackpad tick moves about three times as far as the
           // shell default, so a long station list does not crawl.
@@ -1541,7 +1576,7 @@ Panel {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.toggleStation(row.modelData)
+              onClicked: root.toggleStation(row.modelData, "stations")
             }
 
             Item {
@@ -1653,7 +1688,7 @@ Panel {
                 anchors.rightMargin: Style.space(4)
                 anchors.verticalCenter: parent.verticalCenter
                 z: 2
-                shown: root.connecting && row.modelData.id === root.playingId
+                shown: root.connecting && root.playSource !== "favorites" && row.modelData.id === root.playingId
               }
 
               PanelActionButton {

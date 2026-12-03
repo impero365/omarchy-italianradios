@@ -192,6 +192,39 @@ class AddressCheck(unittest.TestCase):
         self.assertEqual(kind, "png")
         self.assertEqual(body, PNG)
 
+    def test_a_slow_image_stops_at_the_total_deadline(self):
+        host = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        host.bind(("127.0.0.1", 0))
+        host.listen()
+        port = host.getsockname()[1]
+        stop = threading.Event()
+
+        def drip():
+            connection, _ = host.accept()
+            with connection:
+                connection.recv(4096)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n" + PNG[:8])
+                while not stop.wait(0.1):
+                    try:
+                        connection.sendall(b"\x00")
+                    except OSError:
+                        return
+
+        thread = threading.Thread(target=drip, daemon=True)
+        thread.start()
+
+        def connect(_host, _port, timeout=4):
+            return socket.create_connection(("127.0.0.1", port), timeout=timeout)
+
+        try:
+            with patch.object(icon, "FETCH_DEADLINE", 0.5), patch.object(icon.proxy, "connect_public", connect):
+                with self.assertRaises(icon.FetchFailed):
+                    icon.exchange("http://slow.example/logo.png")
+        finally:
+            stop.set()
+            host.close()
+            thread.join(2)
+
     @staticmethod
     def _accept_once(host, accepted):
         host.settimeout(0.2)

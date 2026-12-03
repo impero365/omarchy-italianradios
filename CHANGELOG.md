@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- mpv runs with a read-only system, an empty home, and only the audio sockets and the plugin's runtime directory. Before, the sandbox removed only the network.
+- The station to play reaches radio-player in its environment, not its arguments, so other local users cannot see it.
+- A logo download stops after 15 seconds in total, even when the server keeps sending bytes slowly.
+
+### Fixed
+
+- The second directory server is tried when the first one fails.
+- Clicking a station again before it starts no longer pauses the previous station instead.
+- A player command that crashes no longer makes the panel ignore later status updates.
+- A station that takes up to 15 seconds to open is no longer reported as failed first.
+- The connecting dots show only on the row that was clicked, not also in the other list.
+- Row heights use the real width of each list.
+- The player's status updates no longer race with commands.
+
+### Changed
+
+- Player logs in the runtime directory are kept under 1 MiB, and the logo list is saved in batches.
+- Opening the panel starts the player in the background, so the first station after login starts sooner.
+
 ## [1.0.5] - 2026-11-18
 
 ### Security

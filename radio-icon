@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import ssl
 import stat
 import sys
@@ -33,6 +34,11 @@ MAX_URLS = 2500
 MAX_REDIRECTS = 4
 FETCH_WORKERS = 8
 FETCH_TIMEOUT = 4
+# FETCH_TIMEOUT bounds each read. A server that sends a byte just inside it
+# would hold a worker for hours, so one request also has a total deadline.
+FETCH_DEADLINE = 15
+# icons.json is rewritten after this many new logos, then once at the end.
+STATE_BATCH = 25
 BLOCK_TTL = 24 * 60 * 60
 READ_LIMIT = 4_000_000
 # The live directory is a few hundred small logos. The cap stops a changing
@@ -136,6 +142,20 @@ def exchange(url):
         conn.sock = open_public_tls(host, port) if scheme == "https" else open_public(host, port)
 
     conn.connect = connect_checked
+    expired = threading.Event()
+
+    def cut_off():
+        expired.set()
+        sock = conn.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    deadline = threading.Timer(FETCH_DEADLINE, cut_off)
+    deadline.daemon = True
+    deadline.start()
     try:
         try:
             conn.request(
@@ -164,11 +184,15 @@ def exchange(url):
             body = response.read(MAX_BODY + 1)
         except (OSError, http.client.HTTPException, ssl.SSLError, TimeoutError) as error:
             raise FetchFailed() from error
+        if expired.is_set():
+            # The body may be cut short. A partial image must not be stored.
+            raise FetchFailed()
         if len(body) > MAX_BODY:
             raise IconDenied()
         headers = {name.lower(): value for name, value in response.getheaders()}
         return response.status, headers, body
     finally:
+        deadline.cancel()
         conn.close()
 
 
@@ -339,14 +363,13 @@ def write_state_at(dir_fd, state):
     atomic_write_at(dir_fd, "icons.json", payload)
 
 
-def remember(state, cache_fd, url, filename):
+def remember(state, url, filename):
     if filename:
         state["icons"][url] = filename
         state["blocked"].pop(url, None)
     else:
         state["blocked"][url] = time.time()
         state["icons"].pop(url, None)
-    write_state_at(cache_fd, state)
 
 
 class ByteBudget:
@@ -504,13 +527,24 @@ def sync_open(cache_fd, icons_fd, urls, fetch):
         return state
     budget = ByteBudget(CACHE_MAX_BYTES - used)
     workers = min(FETCH_WORKERS, len(pending))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(fetch_one, url, icons_fd, fetch, budget) for url in pending]
-        for done in as_completed(futures):
-            url, filename = done.result()
-            if filename is None or filename is SKIPPED:
-                continue
-            remember(state, cache_fd, url, filename)
+    unsaved = 0
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(fetch_one, url, icons_fd, fetch, budget) for url in pending]
+            for done in as_completed(futures):
+                url, filename = done.result()
+                if filename is None or filename is SKIPPED:
+                    continue
+                remember(state, url, filename)
+                unsaved += 1
+                # The panel reloads icons.json while this runs, so logos
+                # appear in batches instead of only at the end.
+                if unsaved >= STATE_BATCH:
+                    write_state_at(cache_fd, state)
+                    unsaved = 0
+    finally:
+        if unsaved:
+            write_state_at(cache_fd, state)
     return state
 
 

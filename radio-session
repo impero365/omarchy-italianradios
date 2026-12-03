@@ -34,9 +34,33 @@ for _ in $(seq 1 100); do
 done
 [[ -S $proxy_socket ]]
 
-setpriv --pdeathsig TERM bwrap --unshare-net --die-with-parent \
+# mpv parses untrusted streams, so it sees only the system files it needs,
+# the audio sockets, and this plugin's runtime directory. Home is empty.
+home=${HOME:-/nonexistent}
+[[ $home == /* && $home != *..* ]] || home=/nonexistent
+audio=()
+for socket_path in "$XDG_RUNTIME_DIR/pipewire-0" "$XDG_RUNTIME_DIR/pulse/native"; do
+  [[ -S $socket_path ]] && audio+=(--ro-bind "$socket_path" "$socket_path")
+done
+
+setpriv --pdeathsig TERM bwrap --unshare-all --die-with-parent --new-session \
   --cap-add CAP_NET_ADMIN \
-  --bind / / --dev-bind /dev /dev -- \
+  --ro-bind /usr /usr \
+  --symlink usr/bin /bin --symlink usr/bin /sbin \
+  --symlink usr/lib /lib --symlink usr/lib /lib64 \
+  --ro-bind /etc /etc \
+  `# mpv starts fontconfig for its on-screen display. Without the system` \
+  `# cache it rescans every font, which costs about 0.4 s per start.` \
+  --ro-bind-try /var/cache/fontconfig /var/cache/fontconfig \
+  --proc /proc --tmpfs /tmp \
+  --tmpfs /dev --tmpfs /dev/shm \
+  --dev-bind /dev/null /dev/null --dev-bind /dev/zero /dev/zero \
+  --dev-bind /dev/random /dev/random --dev-bind /dev/urandom /dev/urandom \
+  --tmpfs "$home" --setenv HOME "$home" \
+  "${audio[@]}" \
+  --bind "$runtime_dir" "$runtime_dir" \
+  --ro-bind "$script_dir" "$script_dir" \
+  --chdir "$runtime_dir" -- \
   /usr/bin/bash --noprofile --norc -c '
     set -e
     ip link set lo up

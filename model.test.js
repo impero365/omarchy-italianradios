@@ -23,6 +23,7 @@ test("markup-shaped names, regions, and icons never become display text or urls"
   assert.equal(Model.iconUrl('https://a.favicon.im/x?larger=true" alt="x" loading="lazy" />'), "")
   assert.equal(Model.tooltipText(MARKUP, "Italian radios", "Playing %1"), "Italian radios")
   assert.equal(Model.tooltipText("Radio Capital", "Italian radios", "Playing %1"), "Playing Radio Capital")
+  assert.equal(Model.tooltipText("Radio $& $1", "Italian radios", "Playing %1"), "Playing Radio $& $1")
   assert.equal(Model.pluginVersion(JSON.stringify({ version: "1.0.4" })), "1.0.4")
   assert.equal(Model.pluginVersion(JSON.stringify({ version: MARKUP })), "")
   assert.equal(Model.pluginVersion("{"), "")
@@ -137,6 +138,8 @@ test("player status accepts one status object and drops anything else", function
   assert.equal(Model.parsePlayerStatus('{"running":true,"reason":"shell"}'), null)
   assert.equal(Model.parsePlayerStatus("not json"), null)
   assert.equal(Model.parsePlayerStatus(""), null)
+  var padded = JSON.stringify({ running: false }) + "\n" + " ".repeat(20000)
+  assert.equal(Model.parsePlayerStatus(padded), null)
 })
 
 test("the playing station is the directory row, then a saved favorite", function() {

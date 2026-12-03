@@ -10,6 +10,8 @@ var SCAN_CAP = 3000
 var NAME_LIMIT = 80
 var REGION_LIMIT = 48
 var URL_LIMIT = 500
+// One status line is under 1 KB. playback.json and command output are no longer.
+var STATUS_LIMIT = 16384
 var CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000
 var FAVORITE_CAP = 100
 
@@ -290,7 +292,9 @@ function fetchCommand(hostIndex) {
 }
 
 function parsePlayerStatus(raw) {
-  var lines = String(raw == null ? "" : raw).split("\n")
+  var text = String(raw == null ? "" : raw)
+  if (text.length > STATUS_LIMIT) return null
+  var lines = text.split("\n")
   for (var i = lines.length - 1; i >= 0; i--) {
     if (!lines[i]) continue
     var data
@@ -378,7 +382,8 @@ function longestField(left, right, field) {
 function tooltipText(playingName, idleLabel, playingLabel) {
   var name = plainName(playingName, NAME_LIMIT)
   if (!name) return String(idleLabel || "")
-  return String(playingLabel || "").replace("%1", name)
+  // A function replacement keeps "$&" and similar in a name as plain text.
+  return String(playingLabel || "").replace("%1", function() { return name })
 }
 
 var ICON_FILE = /^[a-f0-9]{64}\.(png|jpe?g|gif|webp|ico)$/

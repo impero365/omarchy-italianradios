@@ -2,12 +2,15 @@
 # Forward one player command to the long-lived player process.
 # The panel keeps calling this program. The process stays up, so a later
 # click does not start Python again.
+# play takes the station from RADIO_STATION_ID, RADIO_STATION_NAME, and
+# RADIO_STATION_URL. Arguments are readable by every local user in /proc, so
+# the station a person listens to is not passed that way.
 
 set -euo pipefail
 umask 077
 
 usage() {
-  echo "usage: radio-player play ID NAME URL | pause | resume | toggle | stop | status | volume 0-100" >&2
+  echo "usage: radio-player play (station in RADIO_STATION_*) | warm | pause | resume | toggle | stop | status | volume 0-100" >&2
   exit 2
 }
 
@@ -28,9 +31,11 @@ if [[ $# -eq 0 ]]; then
 fi
 case "$1" in
   play)
-    [[ $# -eq 4 ]] || usage
+    [[ $# -eq 1 ]] || usage
+    [[ -n ${RADIO_STATION_ID:-} && -n ${RADIO_STATION_NAME:-} && -n ${RADIO_STATION_URL:-} ]] || usage
+    set -- play "$RADIO_STATION_ID" "$RADIO_STATION_NAME" "$RADIO_STATION_URL"
     ;;
-  pause|resume|toggle|stop|status)
+  warm|pause|resume|toggle|stop|status)
     [[ $# -eq 1 ]] || usage
     ;;
   volume)
@@ -40,6 +45,8 @@ case "$1" in
     usage
     ;;
 esac
+
+unset RADIO_STATION_ID RADIO_STATION_NAME RADIO_STATION_URL
 
 command -v socat >/dev/null 2>&1 || fail
 command -v python3 >/dev/null 2>&1 || fail
@@ -94,7 +101,8 @@ flock 9
 if ! command_current; then
   stop_recorded || { flock -u 9; fail; }
   rm -f -- "$socket" "$pid_file"
-  PYTHONUNBUFFERED=1 python3 "$daemon" >>"$log" 2>&1 &
+  # The daemon must not keep the lock descriptor open.
+  PYTHONUNBUFFERED=1 python3 "$daemon" >>"$log" 2>&1 9>&- &
   started=0
   for _ in $(seq 1 150); do
     if command_current; then

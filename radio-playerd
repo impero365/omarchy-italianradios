@@ -3,7 +3,9 @@
 
 radio-player is the short command the panel runs. It forwards each request
 here. This process stays up, so a later click does not start Python again.
-The first play starts radio-session. Later plays send loadfile to that mpv.
+warm starts radio-session with an idle mpv, so the first play is a loadfile
+too. The panel sends it when it opens. Otherwise the first play starts it.
+Later plays send loadfile to that mpv.
 A play returns once mpv has accepted the station, so the next click can
 replace it before a slow stream opens. Stop ends the mpv session and leaves
 this process running.
@@ -27,7 +29,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-START_GRACE_S = 8
+# mpv waits up to --network-timeout (15 s) to open a stream. A station is
+# reported failed only after that, unless a log shows the failure earlier.
+START_GRACE_S = 16
+LOG_LIMIT = 1_048_576
 UUID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 )
@@ -69,14 +74,25 @@ class Player:
         self.proxy_log = self.runtime / "proxy.log"
         self.lock_file = self.runtime / "player.lock"
         self._lock_fd = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        # flock does not exclude threads that share one descriptor. The status
+        # thread and the command loop are both in this process.
+        self._mutex = threading.RLock()
         self.reply = None
         self.gain = self.read_gain()
 
     def lock(self):
-        fcntl.flock(self._lock_fd, fcntl.LOCK_EX)
+        self._mutex.acquire()
+        try:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX)
+        except BaseException:
+            self._mutex.release()
+            raise
 
     def unlock(self):
-        fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+        try:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+        finally:
+            self._mutex.release()
 
     def process_start(self, pid):
         try:
@@ -243,7 +259,7 @@ class Player:
             "--no-terminal",
             "--really-quiet",
         ]
-        log = self.session_log.open("ab")
+        log = self.session_log.open("ab" if log_size(self.session_log) < LOG_LIMIT else "wb")
         try:
             process = subprocess.Popen(
                 command,
@@ -305,10 +321,11 @@ class Player:
             playing = isinstance(audio, dict)
             idle = not playing
             age = time.time() - meta["since"] if meta["since"] else START_GRACE_S
-            if playing and not self.open_failed(meta):
+            failed = self.open_failed(meta)
+            if playing and not failed:
                 self.write_meta(seen=True)
                 meta["seen"] = True
-            elif self.open_failed(meta) or (meta["seen"] and meta["since"] and idle) or (
+            elif failed or (meta["seen"] and meta["since"] and idle) or (
                 meta["since"] and age >= START_GRACE_S
             ):
                 error = True
@@ -380,6 +397,22 @@ class Player:
         stream = self.reply if self.reply is not None else sys.stdout
         stream.write(payload + "\n")
         stream.flush()
+
+
+def log_size(path):
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def trim_log(path):
+    """Empty a log past LOG_LIMIT. Writers append, so they carry on at the start."""
+    if log_size(path) >= LOG_LIMIT:
+        try:
+            os.truncate(path, 0)
+        except OSError:
+            pass
 
 
 def stream_allowed(url):
@@ -491,6 +524,20 @@ def play(player, station_id, name, url):
         player.unlock()
 
 
+def warm(player):
+    """Start an idle session ahead of the first play. A running one is kept."""
+    if not player.tools_ready():
+        player.emit(player.snapshot("no-player"))
+        return 4
+    player.lock()
+    try:
+        ready = player.ensure()
+        player.emit(player.snapshot("" if ready else "no-player"))
+        return 0 if ready else 4
+    finally:
+        player.unlock()
+
+
 def set_pause(player, paused):
     player.lock()
     try:
@@ -587,6 +634,8 @@ def dispatch(player, args):
     action = args[0] if args else "status"
     if action == "play" and len(args) == 4:
         return play(player, args[1], args[2], args[3])
+    if action == "warm" and len(args) == 1:
+        return warm(player)
     if action == "pause" and len(args) == 1:
         return set_pause(player, True)
     if action == "resume" and len(args) == 1:
@@ -600,7 +649,7 @@ def dispatch(player, args):
     if action == "volume" and len(args) == 2:
         return set_volume(player, args[1])
     print(
-        "usage: radio-player play ID NAME URL | pause | resume | toggle | stop | status | volume 0-100",
+        "usage: radio-player play ID NAME URL | warm | pause | resume | toggle | stop | status | volume 0-100",
         file=sys.stderr,
     )
     return 2
@@ -696,6 +745,9 @@ def handle(player, conn):
 def publish_changes(player, stop):
     previous = ""
     while not stop.wait(0.25):
+        # The command log is this process's own output, kept in the runtime
+        # directory, which is memory. A long session would keep it growing.
+        trim_log(player.runtime / "player-command.log")
         player.lock()
         try:
             meta = player.read_meta()

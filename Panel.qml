@@ -259,6 +259,12 @@ Panel {
     saveFavorites()
   }
 
+  function moveFavorite(from, to) {
+    favoritesDirty = true
+    favorites = Model.moveFavorite(favorites, from, to)
+    saveFavorites()
+  }
+
   function saveFavorites() {
     if (favoritesPath === "") return
     pendingFavorites = Model.favoritesPayload(favorites)
@@ -961,7 +967,10 @@ Panel {
         lastMs = Date.now()
         return
       }
-      var dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 8
+      // A trackpad also reports whole pixels, which round slow motion to
+      // 0 and 1. Its angle is about 12 times finer and keeps those steps.
+      var dy = gesture ? event.angleDelta.y / 12
+             : event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 8
       if (dy === 0)
         return
       list.cancelFlick()
@@ -1364,6 +1373,67 @@ Panel {
           // The station cursor is left alone.
           ListWheel { list: favoriteList }
 
+          // Long-press a favorite, then drag it to a new place. The model stays
+          // as it is while dragging, because replacing it would destroy the row
+          // that holds the pointer. The other rows slide aside, and the new
+          // order is saved on release.
+          property int dragFrom: -1
+          property int dragTo: -1
+          property real dragHeight: 0
+          property real dragOriginY: 0
+          property real dragStartY: 0
+          property real dragViewY: 0
+          readonly property real dragDelta: dragFrom < 0 ? 0 : dragViewY + contentY - dragStartY
+          interactive: dragFrom < 0
+          // A new directory or a removed favorite rebuilds the rows.
+          onModelChanged: if (dragFrom >= 0) endDrag(false)
+
+          function beginDrag(row, viewY) {
+            cancelFlick()
+            dragHeight = row.height
+            dragOriginY = row.y
+            dragStartY = viewY + contentY
+            dragViewY = viewY
+            dragTo = row.index
+            dragFrom = row.index
+          }
+
+          function moveDrag(viewY) {
+            dragViewY = viewY
+            var center = dragOriginY + dragDelta + dragHeight / 2
+            if (center <= originY) {
+              dragTo = 0
+            } else if (center >= originY + contentHeight) {
+              dragTo = count - 1
+            } else {
+              var i = indexAt(Style.space(4), center)
+              if (i >= 0) dragTo = i
+            }
+          }
+
+          function endDrag(commit) {
+            var from = dragFrom
+            var to = dragTo
+            dragFrom = -1
+            dragTo = -1
+            if (commit && from >= 0 && to >= 0 && from !== to) root.moveFavorite(from, to)
+          }
+
+          // Holding a row near the top or bottom edge scrolls the list.
+          Timer {
+            readonly property real edge: Style.space(28)
+            interval: 16
+            repeat: true
+            running: favoriteList.dragFrom >= 0
+              && (favoriteList.dragViewY < edge || favoriteList.dragViewY > favoriteList.height - edge)
+            onTriggered: {
+              var dir = favoriteList.dragViewY < edge ? -1 : 1
+              var maxY = Math.max(0, favoriteList.contentHeight - favoriteList.height)
+              favoriteList.contentY = Math.max(0, Math.min(maxY, favoriteList.contentY + dir * Style.space(6)))
+              favoriteList.moveDrag(favoriteList.dragViewY)
+            }
+          }
+
           delegate: CursorSurface {
             id: savedRow
             required property var modelData
@@ -1372,17 +1442,50 @@ Panel {
             width: favoriteList.width - favoriteScroll.width
             height: Math.max(savedBody.implicitHeight, Style.space(28), root.entryActionSize) + Style.space(8)
             implicitHeight: Math.max(savedBody.implicitHeight, Style.space(28), root.entryActionSize) + Style.space(8)
-            hasCursor: false
+            readonly property bool dragged: favoriteList.dragFrom === index
+            // Rows between the dragged row's old and new place move by its height.
+            readonly property real shift: {
+              var from = favoriteList.dragFrom
+              var to = favoriteList.dragTo
+              if (from < 0 || index === from) return 0
+              var step = favoriteList.dragHeight + favoriteList.spacing
+              if (from < to && index > from && index <= to) return -step
+              if (from > to && index >= to && index < from) return step
+              return 0
+            }
+            z: dragged ? 10 : 0
+            hasCursor: dragged
             current: modelData.id === root.playingId
             foreground: root.foreground
             fill: root.hoverFill
             currentFill: root.selectedFill
+            transform: Translate {
+              y: savedRow.dragged ? favoriteList.dragDelta : savedRow.shift
+              Behavior on y {
+                enabled: favoriteList.dragFrom >= 0 && !savedRow.dragged
+                NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+              }
+            }
 
             MouseArea {
               anchors.fill: parent
               hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.toggleStation(savedRow.modelData, "favorites")
+              pressAndHoldInterval: 500
+              preventStealing: savedRow.dragged
+              cursorShape: savedRow.dragged ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+              // A long press drags. It does not also play the station.
+              property bool held: false
+              onPressed: held = false
+              onPressAndHold: function(mouse) {
+                held = true
+                favoriteList.beginDrag(savedRow, mapToItem(favoriteList, mouse.x, mouse.y).y)
+              }
+              onPositionChanged: function(mouse) {
+                if (savedRow.dragged) favoriteList.moveDrag(mapToItem(favoriteList, mouse.x, mouse.y).y)
+              }
+              onReleased: if (savedRow.dragged) favoriteList.endDrag(true)
+              onCanceled: if (savedRow.dragged) favoriteList.endDrag(false)
+              onClicked: if (!held) root.toggleStation(savedRow.modelData, "favorites")
             }
 
             Item {

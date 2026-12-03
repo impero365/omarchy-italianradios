@@ -251,6 +251,17 @@ function toggleFavorite(saved, station) {
   return next
 }
 
+// Moves one favorite to a new place in the saved order. An index that is not
+// a whole number inside the list leaves the order as it is.
+function moveFavorite(saved, from, to) {
+  var rows = parseFavorites(JSON.stringify({ stations: saved || [] }))
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return rows
+  if (from < 0 || to < 0 || from >= rows.length || to >= rows.length || from === to) return rows
+  var row = rows.splice(from, 1)[0]
+  rows.splice(to, 0, row)
+  return rows
+}
+
 function filterStations(list, nameQuery, regionQuery) {
   var src = list || []
   var name = foldQuery(nameQuery)
@@ -457,6 +468,7 @@ if (typeof module !== "undefined") {
     favoritesPayload: favoritesPayload,
     resolveFavorites: resolveFavorites,
     toggleFavorite: toggleFavorite,
+    moveFavorite: moveFavorite,
     directoryUrl: directoryUrl,
     fetchCommand: fetchCommand,
     parsePlayerStatus: parsePlayerStatus,

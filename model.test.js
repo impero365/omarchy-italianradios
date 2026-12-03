@@ -323,3 +323,24 @@ test("a logo widget can load only a cached image file", function() {
     "https://127.0.0.1/logo.png": hash + ".png"
   })
 })
+
+test("a favorite moves to a new place and bad indexes keep the order", function() {
+  var rows = ["a", "b", "c", "d"].map(function(letter, i) {
+    return {
+      id: letter.repeat(8) + "-0000-0000-0000-00000000000" + i,
+      name: "Radio " + letter.toUpperCase(),
+      region: "",
+      stream: "https://" + letter + ".example.test/stream",
+      icon: ""
+    }
+  })
+  var names = function(list) { return list.map(function(row) { return row.name }) }
+  assert.deepEqual(names(Model.moveFavorite(rows, 0, 2)), ["Radio B", "Radio C", "Radio A", "Radio D"])
+  assert.deepEqual(names(Model.moveFavorite(rows, 3, 0)), ["Radio D", "Radio A", "Radio B", "Radio C"])
+  assert.deepEqual(names(Model.moveFavorite(rows, 1, 1)), ["Radio A", "Radio B", "Radio C", "Radio D"])
+  assert.deepEqual(names(Model.moveFavorite(rows, -1, 2)), ["Radio A", "Radio B", "Radio C", "Radio D"])
+  assert.deepEqual(names(Model.moveFavorite(rows, 0, 4)), ["Radio A", "Radio B", "Radio C", "Radio D"])
+  assert.deepEqual(names(Model.moveFavorite(rows, 0.5, 2)), ["Radio A", "Radio B", "Radio C", "Radio D"])
+  assert.deepEqual(names(Model.moveFavorite(rows, "0", 2)), ["Radio A", "Radio B", "Radio C", "Radio D"])
+  assert.equal(names(rows)[0], "Radio A")
+})

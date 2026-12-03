@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Favorites can be rearranged: hold a favorite for half a second, then drag it to a new place.
+
+### Changed
+
+- Slow trackpad scrolling moves in small, even steps instead of stuttering.
+
 ## [1.0.6] - 2026-12-03
 
 ### Added

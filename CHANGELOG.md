@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-03
+
+### Added
+
+- Two-finger scrolling on a trackpad keeps gliding after the fingers lift, then slows down. Touching the trackpad again stops the glide.
+
 ### Security
 
 - mpv runs with a read-only system, an empty home, and only the audio sockets and the plugin's runtime directory. Before, the sandbox removed only the network.
@@ -20,13 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A player command that crashes no longer makes the panel ignore later status updates.
 - A station that takes up to 15 seconds to open is no longer reported as failed first.
 - The connecting dots show only on the row that was clicked, not also in the other list.
-- Row heights use the real width of each list.
+- Each station row is as tall as its own name and region, not as tall as the longest name in the list.
 - The player's status updates no longer race with commands.
 
 ### Changed
 
 - Player logs in the runtime directory are kept under 1 MiB, and the logo list is saved in batches.
 - Opening the panel starts the player in the background, so the first station after login starts sooner.
+- The favorites list scrolls as fast as the station list.
+- Both lists always show their scrollbar.
 
 ## [1.0.5] - 2026-11-18
 
@@ -113,7 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A longer socat timeout.
 
-[Unreleased]: https://github.com/impero365/omarchy-italianradios/compare/1.0.5...HEAD
+[Unreleased]: https://github.com/impero365/omarchy-italianradios/compare/1.0.6...HEAD
+[1.0.6]: https://github.com/impero365/omarchy-italianradios/compare/1.0.5...1.0.6
 [1.0.5]: https://github.com/impero365/omarchy-italianradios/compare/1.0.4...1.0.5
 [1.0.4]: https://github.com/impero365/omarchy-italianradios/compare/1.0.3...1.0.4
 [1.0.3]: https://github.com/impero365/omarchy-italianradios/compare/1.0.2...1.0.3

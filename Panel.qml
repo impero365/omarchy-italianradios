@@ -128,30 +128,9 @@ Panel {
     return mark
   }
   readonly property var shownFavorites: Model.resolveFavorites(favorites, stations)
-  // Each list has one row height, measured from its own longest name and
-  // region at that list's width. Text wraps onto full lines and is not cut off.
+  // Each row is as tall as its own name and region. Text wraps onto full
+  // lines and is not cut off.
   readonly property real entryActionSize: Math.round(Math.max(Style.space(22), Style.font.icon + Style.spacing.sm * 2)) | 1
-  // The lists live inside the panel content, which root cannot see by id.
-  // Each list writes its width here for the row-height probes.
-  property real favoriteListWidth: 0
-  property real stationListWidth: 0
-  function entryTextWidth(listWidth) {
-    var chrome = Style.space(8) + Style.space(28) + Style.space(8) + entryActionSize + Style.space(4)
-    var width = listWidth > 0 ? listWidth - chrome : Style.space(320) - chrome
-    return Math.max(Style.space(40), width)
-  }
-  readonly property string favoriteNameSample: {
-    var sample = Model.longestField(favorites, [], "name")
-    return sample !== "" ? sample : " "
-  }
-  readonly property string favoriteRegionSample: Model.longestField(favorites, [], "region")
-  readonly property string stationNameSample: {
-    var sample = Model.longestField(stations, [], "name")
-    return sample !== "" ? sample : " "
-  }
-  readonly property string stationRegionSample: Model.longestField(stations, [], "region")
-  readonly property real favoriteEntryHeight: Math.max(favoriteProbe.implicitHeight, Style.space(28), entryActionSize) + Style.space(8)
-  readonly property real stationEntryHeight: Math.max(stationProbe.implicitHeight, Style.space(28), entryActionSize) + Style.space(8)
   property int selectedIndex: 0
   property bool wheelScrolling: false
   property real lastCursorMs: 0
@@ -925,55 +904,86 @@ Panel {
     onPressed: root.toggle()
   }
 
-  Column {
-    id: favoriteProbe
-    visible: false
-    width: root.entryTextWidth(root.favoriteListWidth)
-    spacing: Style.space(1)
+  // A notch or a trackpad tick moves about three times as far as the shell
+  // default, so a long list does not crawl. Lifting two fingers off the
+  // trackpad lets the list glide on and slow down, as a flick does.
+  component ListWheel: WheelHandler {
+    id: wheel
+    required property Flickable list
+    signal scrolled()
+    // Content speed in px/s, positive toward the top, as flick() takes it.
+    property real velocity: 0
+    property real lastMs: 0
+    // Some setups never report the fingers lifting. A pause in the stream
+    // stands in for it until a real end has been seen.
+    property bool sawEnd: false
+    property Timer releaseTimer: Timer {
+      interval: 120
+      onTriggered: wheel.release(true)
+    }
+    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
 
-    Text {
-      width: favoriteProbe.width
-      textFormat: Text.PlainText
-      wrapMode: Text.Wrap
-      text: root.favoriteNameSample
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.body
+    // Fingers that rested before lifting do not glide. The pause fallback
+    // fires after that rest by design, so it skips the check.
+    function release(paused) {
+      releaseTimer.stop()
+      var v = velocity
+      velocity = 0
+      if (!paused && Date.now() - lastMs > 100) return
+      if (Math.abs(v) <= 50) return
+      // The lift event still reaches the list after this handler, and the
+      // list's own gesture end cancels a running flick. Start it after that.
+      Qt.callLater(function() { list.flick(0, v) })
     }
 
-    Text {
-      width: favoriteProbe.width
-      visible: root.favoriteRegionSample !== ""
-      textFormat: Text.PlainText
-      wrapMode: Text.Wrap
-      text: root.favoriteRegionSample
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
-    }
-  }
-
-  Column {
-    id: stationProbe
-    visible: false
-    width: root.entryTextWidth(root.stationListWidth)
-    spacing: Style.space(1)
-
-    Text {
-      width: stationProbe.width
-      textFormat: Text.PlainText
-      wrapMode: Text.Wrap
-      text: root.stationNameSample
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.body
-    }
-
-    Text {
-      width: stationProbe.width
-      visible: root.stationRegionSample !== ""
-      textFormat: Text.PlainText
-      wrapMode: Text.Wrap
-      text: root.stationRegionSample
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
+    onWheel: function(event) {
+      // A mouse wheel has no phase. A trackpad gesture does.
+      var gesture = event.phase !== Qt.NoScrollPhase
+      // Claim every part of a gesture, so the list does not scroll it too.
+      if (gesture) event.accepted = true
+      if (gesture && event.phase === Qt.ScrollEnd) {
+        sawEnd = true
+        release()
+        return
+      }
+      if (gesture && event.phase === Qt.ScrollBegin) {
+        releaseTimer.stop()
+        list.cancelFlick()
+        velocity = 0
+        lastMs = 0
+      }
+      // Resting fingers send nothing, so the first event of a swipe during a
+      // glide stands in for touching down, in any direction or none: it stops
+      // the glide and is not scrolled. The rest of the swipe scrolls from there.
+      if (gesture && list.flicking) {
+        list.cancelFlick()
+        velocity = 0
+        lastMs = Date.now()
+        return
+      }
+      var dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 8
+      if (dy === 0)
+        return
+      list.cancelFlick()
+      scrolled()
+      var step = dy * 3.4
+      var maxY = Math.max(0, list.contentHeight - list.height)
+      list.contentY = Math.max(0, Math.min(maxY, list.contentY - step))
+      event.accepted = true
+      if (!gesture) {
+        velocity = 0
+        return
+      }
+      var now = Date.now()
+      var dt = now - lastMs
+      lastMs = now
+      // A quick swipe can arrive as one event and then the lift, so the
+      // first event of a swipe counts as one frame of about 20 ms. Later
+      // gaps are clamped so one late or bunched event does not skew it.
+      var fresh = dt >= 100
+      var v = step * 1000 / (fresh ? 20 : Math.max(8, Math.min(40, dt)))
+      velocity = fresh || velocity === 0 ? v : velocity * 0.6 + v * 0.4
+      if (!sawEnd) releaseTimer.restart()
     }
   }
 
@@ -1345,18 +1355,23 @@ Panel {
           height: visible ? Math.max(0, favColumn.height - y) : 0
           clip: true
           boundsBehavior: Flickable.StopAtBounds
+          maximumFlickVelocity: 7500
+          flickDeceleration: 2500
           spacing: Style.space(2)
           model: root.shownFavorites
-          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-          Binding { target: root; property: "favoriteListWidth"; value: favoriteList.width }
+          ScrollBar.vertical: ScrollBar { id: favoriteScroll; policy: ScrollBar.AlwaysOn }
+
+          // The station cursor is left alone.
+          ListWheel { list: favoriteList }
 
           delegate: CursorSurface {
             id: savedRow
             required property var modelData
             required property int index
-            width: favoriteList.width
-            height: root.favoriteEntryHeight
-            implicitHeight: root.favoriteEntryHeight
+            // The bar stays on screen, so rows end before it.
+            width: favoriteList.width - favoriteScroll.width
+            height: Math.max(savedBody.implicitHeight, Style.space(28), root.entryActionSize) + Style.space(8)
+            implicitHeight: Math.max(savedBody.implicitHeight, Style.space(28), root.entryActionSize) + Style.space(8)
             hasCursor: false
             current: modelData.id === root.playingId
             foreground: root.foreground
@@ -1537,35 +1552,25 @@ Panel {
           clip: true
           boundsBehavior: Flickable.StopAtBounds
           maximumFlickVelocity: 7500
-          flickDeceleration: 700
+          flickDeceleration: 2500
           spacing: Style.space(2)
           model: root.filtered
           currentIndex: root.selectedIndex
-          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-          Binding { target: root; property: "stationListWidth"; value: stationList.width }
+          ScrollBar.vertical: ScrollBar { id: stationScroll; policy: ScrollBar.AlwaysOn }
 
-          // A notch or a trackpad tick moves about three times as far as the
-          // shell default, so a long station list does not crawl.
-          WheelHandler {
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: function(event) {
-              var dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y / 8
-              if (dy === 0)
-                return
-              root.noteWheelScroll()
-              var maxY = Math.max(0, stationList.contentHeight - stationList.height)
-              stationList.contentY = Math.max(0, Math.min(maxY, stationList.contentY - dy * 3.4))
-              event.accepted = true
-            }
+          ListWheel {
+            list: stationList
+            onScrolled: root.noteWheelScroll()
           }
 
           delegate: CursorSurface {
             id: row
             required property var modelData
             required property int index
-            width: stationList.width
-            height: root.stationEntryHeight
-            implicitHeight: root.stationEntryHeight
+            // The bar stays on screen, so rows end before it.
+            width: stationList.width - stationScroll.width
+            height: Math.max(rowBody.implicitHeight, Style.space(28), root.entryActionSize) + Style.space(8)
+            implicitHeight: Math.max(rowBody.implicitHeight, Style.space(28), root.entryActionSize) + Style.space(8)
             hasCursor: root.selectedIndex === index
             current: modelData.id === root.playingId
             foreground: root.foreground

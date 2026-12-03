@@ -1471,17 +1471,32 @@ Panel {
               anchors.fill: parent
               hoverEnabled: true
               pressAndHoldInterval: 500
-              preventStealing: savedRow.dragged
+              // The row keeps the press, so the list does not take it over as a
+              // drag-scroll. Two fingers or the wheel still scroll the list.
+              preventStealing: true
               cursorShape: savedRow.dragged ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-              // A long press drags. It does not also play the station.
+              // A drag starts after a still half-second hold, or as soon as the
+              // pressed pointer moves up or down. On a trackpad that is tap,
+              // then touch again and move. A drag does not also play the station.
               property bool held: false
-              onPressed: held = false
+              property real pressY: 0
+              onPressed: function(mouse) {
+                held = false
+                pressY = mapToItem(favoriteList, mouse.x, mouse.y).y
+              }
               onPressAndHold: function(mouse) {
+                if (held) return
                 held = true
                 favoriteList.beginDrag(savedRow, mapToItem(favoriteList, mouse.x, mouse.y).y)
               }
               onPositionChanged: function(mouse) {
-                if (savedRow.dragged) favoriteList.moveDrag(mapToItem(favoriteList, mouse.x, mouse.y).y)
+                if (!pressed) return
+                var y = mapToItem(favoriteList, mouse.x, mouse.y).y
+                if (!held && Math.abs(y - pressY) > Qt.styleHints.startDragDistance) {
+                  held = true
+                  favoriteList.beginDrag(savedRow, pressY)
+                }
+                if (savedRow.dragged) favoriteList.moveDrag(y)
               }
               onReleased: if (savedRow.dragged) favoriteList.endDrag(true)
               onCanceled: if (savedRow.dragged) favoriteList.endDrag(false)

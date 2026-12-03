@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Favorites can be rearranged: hold a favorite for half a second, then drag it to a new place.
+- Favorites can be rearranged: hold a favorite for half a second, or press it and move, then drag it to a new place. On a trackpad, tap and then touch again and move.
 
 ### Changed
 
